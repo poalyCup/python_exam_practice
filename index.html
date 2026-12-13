@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>08074 计算机高级程序设计（Python）自考练习平台</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="top-bar">
+    <div class="brand">
+      <div class="brand-badge">08074</div>
+      <div class="brand-text">
+        <h1>计算机高级程序设计 · 交互备考站</h1>
+        <p>广东自考考纲（08074） × 《Python语言程序设计基础教程》</p>
+      </div>
+    </div>
+
+    <nav class="main-nav" role="tablist" aria-label="主要功能导航">
+      <button class="nav-btn active" data-view="dashboard" role="tab" aria-selected="true">备考总览</button>
+      <button class="nav-btn" data-view="syllabus" role="tab" aria-selected="false">考纲与速查</button>
+      <button class="nav-btn" data-view="practice" role="tab" aria-selected="false">题库刷题</button>
+      <button class="nav-btn" data-view="exam" role="tab" aria-selected="false">全真模拟考</button>
+      <button class="nav-btn" data-view="review" role="tab" aria-selected="false">错题与收藏 <span id="nav-wrong-badge" class="pill-count hidden">0</span></button>
+      <button class="nav-btn" data-view="lab" role="tab" aria-selected="false">代码实验室</button>
+    </nav>
+
+    <div class="top-actions">
+      <div id="runner-status-pill" class="status-pill status-checking" title="正在初始化浏览器内置 Python 3 运行引擎...">
+        <span class="status-dot"></span>
+        <span class="status-label">初始化 Python 引擎...</span>
+      </div>
+      <button id="sync-status-btn" class="status-pill sync-pill status-idle" type="button" title="GitHub 跨设备云同步">
+        <span class="status-dot"></span>
+        <span class="status-label">云同步</span>
+      </button>
+      <button id="btn-backup" class="btn btn-ghost btn-sm" type="button" title="云同步设置、导出/导入学习进度或重置记录">进度管理</button>
+    </div>
+  </header>
+
+  <main class="app-container">
+    <!-- 1. 备考总览 -->
+    <section id="view-dashboard" class="view active"></section>
+
+    <!-- 2. 考纲与速查 -->
+    <section id="view-syllabus" class="view"></section>
+
+    <!-- 3. 题库刷题 -->
+    <section id="view-practice" class="view"></section>
+
+    <!-- 4. 全真模拟考 -->
+    <section id="view-exam" class="view"></section>
+
+    <!-- 5. 错题与收藏 -->
+    <section id="view-review" class="view"></section>
+
+    <!-- 6. 代码实验室 -->
+    <section id="view-lab" class="view"></section>
+  </main>
+
+  <!-- 云同步与进度管理弹窗 -->
+  <dialog id="backup-modal" class="modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>云同步与学习进度管理</h3>
+        <button id="btn-close-modal" class="btn-icon" type="button" aria-label="关闭">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-section">
+          <div class="modal-section-head">
+            <strong>GitHub 跨设备云同步（Secret Gist）</strong>
+            <span id="sync-modal-badge" class="tag tag-slate">未登录</span>
+          </div>
+          <p id="sync-modal-desc" class="muted" style="margin:6px 0 10px;">
+            登录你的 GitHub 账号后，刷题进度、错题本、收藏夹、模拟考记录与代码实验室将自动同步到你的私有 Gist。
+          </p>
+          <div id="sync-user-card" class="sync-user-card hidden"></div>
+          <div id="sync-modal-feedback" class="sync-feedback hidden"></div>
+          <div class="sync-actions-row">
+            <button id="btn-sync-login" class="btn btn-primary" type="button">使用 GitHub 登录并同步</button>
+            <button id="btn-sync-now" class="btn btn-secondary hidden" type="button">立即双向同步</button>
+            <button id="btn-sync-logout" class="btn btn-ghost btn-sm hidden" type="button">退出登录</button>
+          </div>
+          <details id="sync-advanced-details" class="sync-advanced">
+            <summary>首次部署配置 / 高级设置（免填 Token 方案）</summary>
+            <div class="sync-config-box">
+              <p class="muted" style="margin:0 0 8px;">
+                如已在 <code>js/sync_config.js</code> 预置配置，手机和电脑打开网页直接点上方登录即可，无需在此填写。如需临时测试或覆盖配置，可在此修改并保存在当前浏览器：
+              </p>
+              <div class="sync-field">
+                <label for="sync-redirect-uri-display">OAuth 回调地址（填入 GitHub OAuth App）</label>
+                <div class="sync-inline-copy">
+                  <input id="sync-redirect-uri-display" type="text" readonly value="" />
+                  <button id="btn-copy-redirect-uri" class="btn btn-secondary btn-sm" type="button">复制</button>
+                </div>
+              </div>
+              <div class="sync-field">
+                <label for="input-sync-client-id">GitHub Client ID（可选覆盖）</label>
+                <input id="input-sync-client-id" type="text" placeholder="例如：Ov23li..." />
+              </div>
+              <div class="sync-field">
+                <label for="input-sync-exchange-url">OAuth 换密接口地址（可选覆盖）</label>
+                <input id="input-sync-exchange-url" type="text" placeholder="例如：your-project.supabase.co/functions/v1/gh-oauth" />
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+                <button id="btn-save-sync-cfg" class="btn btn-primary btn-sm" type="button">保存当前设备配置</button>
+                <button id="btn-reset-sync-cfg" class="btn btn-ghost btn-sm" type="button">恢复默认配置</button>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <hr class="modal-divider" />
+
+        <div class="modal-section">
+          <strong>本地备份与恢复（localStorage）</strong>
+          <p class="muted" style="margin:6px 0 10px;">所有作答记录均会自动缓存在当前浏览器本地；即使离线或未登录也可随时导出/导入 JSON 备份。</p>
+          <div class="modal-actions-grid">
+            <button id="btn-export-progress" class="btn btn-secondary" type="button">导出学习记录 (.json)</button>
+            <label class="btn btn-secondary file-label">
+              导入学习记录 (.json)
+              <input id="input-import-progress" type="file" accept=".json" hidden />
+            </label>
+            <button id="btn-reset-progress" class="btn btn-danger" type="button">清空全部刷题记录</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="data/syllabus_data.js"></script>
+  <script src="data/q_ch1_3.js"></script>
+  <script src="data/q_ch4_6.js"></script>
+  <script src="data/q_ch7_9.js"></script>
+  <script src="data/q_web_supplements.js"></script>
+  <script src="vendor/brython/brython.min.js"></script>
+  <script src="vendor/brython/brython_stdlib.js"></script>
+  <script src="js/py_runner.js"></script>
+  <script src="js/sync_config.js"></script>
+  <script src="js/sync.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
