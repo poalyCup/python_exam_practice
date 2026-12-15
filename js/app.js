@@ -47,6 +47,20 @@
       bookmarkMeta: {},
       activeExamUpdatedAt: 0,
       activeExamClearedAt: 0
+    },
+    sewing: window.EALSync && typeof window.EALSync.createDefaultSewingState === "function"
+      ? window.EALSync.createDefaultSewingState()
+      : {
+          answers: {},
+          wrongIds: [],
+          bookmarks: [],
+          examHistory: [],
+          syncMeta: { schemaVersion: 2, resetAt: 0, answerTombstones: {}, wrongMeta: {}, bookmarkMeta: {} }
+        },
+    sewingUi: {
+      mode: "practice",
+      currentPos: 0,
+      filters: { type: "ALL", status: "ALL", dedup: false, search: "" }
     }
   };
 
@@ -103,6 +117,7 @@
 
   let state = loadState();
   let currentView = "dashboard";
+  let lastMainView = "dashboard";
   let runnerStatus = { online: false, pythonVersion: "", packages: {} };
   let examTimerHandle = null;
   let labOutput = { stdout: "", stderr: "", durationMs: null, hasRun: false };
@@ -296,12 +311,23 @@
 
   function updateTopBadges() {
     const badge = document.getElementById("nav-wrong-badge");
-    if (!badge) return;
-    if (state.wrongIds.length > 0) {
-      badge.textContent = String(state.wrongIds.length);
-      badge.classList.remove("hidden");
-    } else {
-      badge.classList.add("hidden");
+    if (badge) {
+      if (state.wrongIds.length > 0) {
+        badge.textContent = String(state.wrongIds.length);
+        badge.classList.remove("hidden");
+      } else {
+        badge.classList.add("hidden");
+      }
+    }
+    const sewBadge = document.getElementById("sewing-fab-badge");
+    if (sewBadge && window.SewingSubpage) {
+      const sewWrong = window.SewingSubpage.getStats().wrong;
+      if (sewWrong > 0) {
+        sewBadge.textContent = String(sewWrong);
+        sewBadge.classList.remove("hidden");
+      } else {
+        sewBadge.classList.add("hidden");
+      }
     }
   }
 
@@ -356,6 +382,9 @@
   }
 
   function switchView(viewName) {
+    if (viewName !== "sewing") {
+      lastMainView = viewName;
+    }
     currentView = viewName;
     document.querySelectorAll(".nav-btn").forEach((btn) => {
       const isTarget = btn.dataset.view === viewName;
@@ -365,6 +394,14 @@
     document.querySelectorAll(".view").forEach((sec) => {
       sec.classList.toggle("active", sec.id === `view-${viewName}`);
     });
+    const sewFab = document.getElementById("sewing-fab");
+    if (sewFab) {
+      const inSewing = viewName === "sewing";
+      sewFab.classList.toggle("is-active", inSewing);
+      const hint = inSewing ? "返回 Python 08074" : "缝纫工五级 5.14 题库";
+      sewFab.title = hint;
+      sewFab.setAttribute("aria-label", hint);
+    }
     window.scrollTo(0, 0);
     renderCurrentView();
   }
@@ -376,6 +413,7 @@
     else if (currentView === "exam") renderExam();
     else if (currentView === "review") renderReview();
     else if (currentView === "lab") renderLab();
+    else if (currentView === "sewing" && window.SewingSubpage) window.SewingSubpage.render();
   }
 
   function bindTabTextareaBehavior(textarea) {
@@ -2294,12 +2332,31 @@
       meta.activeExamUpdatedAt = now;
     }
     normalized.lab.updatedAt = now;
+    if (normalized.sewing) {
+      const sMeta = normalized.sewing.syncMeta || {};
+      for (const qId of Object.keys(normalized.sewing.answers || {})) {
+        normalized.sewing.answers[qId] = { ...normalized.sewing.answers[qId], updatedAt: now };
+      }
+      for (const qId of Object.keys(sMeta.wrongMeta || {})) {
+        sMeta.wrongMeta[qId] = { ...sMeta.wrongMeta[qId], updatedAt: now };
+      }
+      for (const qId of Object.keys(sMeta.bookmarkMeta || {})) {
+        sMeta.bookmarkMeta[qId] = { ...sMeta.bookmarkMeta[qId], updatedAt: now };
+      }
+      for (const item of normalized.sewing.examHistory || []) {
+        item.updatedAt = now;
+      }
+    }
     return normalized;
   }
 
   function initGlobalEvents() {
     document.querySelectorAll(".nav-btn[data-view]").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.dataset.view));
+    });
+
+    document.getElementById("sewing-fab")?.addEventListener("click", () => {
+      switchView(currentView === "sewing" ? lastMainView : "sewing");
     });
 
     const modal = document.getElementById("backup-modal");
@@ -2408,13 +2465,17 @@
     });
 
     document.getElementById("btn-reset-progress")?.addEventListener("click", () => {
-      if (confirm("确定要清空所有刷题记录、错题本、收藏夹与模拟考历史吗？此操作不可撤销。")) {
+      if (confirm("确定要清空 08074 Python 的全部刷题记录、错题本、收藏夹与模拟考历史吗？（不会影响缝纫工五级子页面记录）")) {
         const now = Date.now();
+        const preservedSewing = state.sewing;
+        const preservedSewingUi = state.sewingUi;
         state = normalizeAppState(DEFAULT_STATE);
         state.lab.code = LAB_PRESETS[0].code;
         state.lab.stdin = LAB_PRESETS[0].stdin;
         state.lab.updatedAt = now;
         state.syncMeta.resetAt = now;
+        state.sewing = preservedSewing;
+        state.sewingUi = preservedSewingUi;
         saveState({ immediate: true });
         modal?.close();
         renderCurrentView();
@@ -2423,6 +2484,16 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    if (window.SewingSubpage && typeof window.SewingSubpage.init === "function") {
+      window.SewingSubpage.init({
+        getState: () => state,
+        saveState: (opts) => saveState(opts),
+        switchBack: () => switchView(lastMainView),
+        isActiveView: () => currentView === "sewing",
+        escapeHtml
+      });
+    }
+
     if (window.EALSync && typeof window.EALSync.createController === "function") {
       syncController = window.EALSync.createController({
         defaultState: DEFAULT_STATE,
@@ -2444,7 +2515,11 @@
 
     initGlobalEvents();
     updateTopBadges();
-    renderCurrentView();
+    if (window.location && window.location.hash === "#sewing") {
+      switchView("sewing");
+    } else {
+      renderCurrentView();
+    }
     detectRunnerHealth();
     syncController?.boot();
   });

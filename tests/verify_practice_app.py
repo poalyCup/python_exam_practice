@@ -162,7 +162,7 @@ def check_static_assets_and_syntax() -> None:
     """Verify local static assets, absence of backend API calls, and JS syntax."""
     runtime_kind, runtime_bin = _find_js_runtime()
 
-    for rel in ("js/py_runner.js", "js/sync_config.js", "js/sync.js", "js/app.js"):
+    for rel in ("js/py_runner.js", "js/sync_config.js", "js/sync.js", "data/sewing_questions.js", "js/sewing.js", "js/app.js"):
         _check_js_syntax(runtime_kind, runtime_bin, rel)
     print(f"[OK] JS scripts passed syntax check ({runtime_kind})")
 
@@ -172,6 +172,10 @@ def check_static_assets_and_syntax() -> None:
     assert "js/py_runner.js" in html
     assert "js/sync_config.js" in html
     assert "js/sync.js" in html
+    assert "data/sewing_questions.js" in html
+    assert "js/sewing.js" in html
+    assert "sewing-fab" in html
+    assert "view-sewing" in html
     assert not (APP_DIR / "server.py").exists(), "server.py should be removed in pure-static mode"
 
     for asset_rel in (
@@ -180,6 +184,8 @@ def check_static_assets_and_syntax() -> None:
         "js/py_runner.js",
         "js/sync_config.js",
         "js/sync.js",
+        "data/sewing_questions.js",
+        "js/sewing.js",
         "js/app.js",
         "styles.css",
         ".nojekyll",
@@ -192,8 +198,10 @@ def check_static_assets_and_syntax() -> None:
 
     # Verify no runtime HTTP /api/ fetches, hardcoded secrets, or external CDN <script> links remain.
     app_js = (APP_DIR / "js" / "app.js").read_text(encoding="utf-8")
+    sewing_js = (APP_DIR / "js" / "sewing.js").read_text(encoding="utf-8")
     sync_cfg_js = (APP_DIR / "js" / "sync_config.js").read_text(encoding="utf-8")
     assert "/api/" not in app_js, "Found unexpected /api/ reference in js/app.js"
+    assert "/api/" not in sewing_js, "Found unexpected /api/ reference in js/sewing.js"
     assert not re.search(r"gh[pousr]_[A-Za-z0-9_]{10,}", sync_cfg_js), "sync_config.js must not contain hardcoded tokens"
     assert "client_secret" not in sync_cfg_js.lower(), "sync_config.js must not contain client_secret"
     assert not re.search(r"https?://", html), "index.html should load only local static assets"
@@ -261,6 +269,62 @@ def verify_question_bank(data: dict) -> list[dict]:
         f"types={by_type}, in_scope_by_chapter={in_scope_by_chapter}"
     )
     return code_questions
+
+
+def verify_sewing_bundle() -> None:
+    """Validate integrated sewing_questions.js bundle (644 questions)."""
+    runtime_kind, runtime_bin = _find_js_runtime()
+    data_path = str(APP_DIR / "data" / "sewing_questions.js")
+    if runtime_kind == "node":
+        harness = (
+            "const fs = require('fs');\n"
+            "const vm = require('vm');\n"
+            "const ctx = { window: {} };\n"
+            "ctx.window = ctx;\n"
+            "vm.createContext(ctx);\n"
+            f"vm.runInContext(fs.readFileSync({json.dumps(data_path)}, 'utf8'), ctx);\n"
+            "console.log(JSON.stringify(ctx.SEWING_EXAM_DATA));\n"
+        )
+        proc = subprocess.run(
+            [runtime_bin, "-e", harness],
+            cwd=str(APP_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        sew_data = json.loads(proc.stdout)
+    else:
+        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as pre, \
+             tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as post:
+            pre.write("var window = globalThis;\n")
+            post.write("print(JSON.stringify(window.SEWING_EXAM_DATA));\n")
+            pre_path, post_path = pre.name, post.name
+        try:
+            proc = subprocess.run(
+                [runtime_bin, pre_path, data_path, post_path],
+                cwd=str(APP_DIR),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            sew_data = json.loads(proc.stdout)
+        finally:
+            Path(pre_path).unlink(missing_ok=True)
+            Path(post_path).unlink(missing_ok=True)
+
+    qs = sew_data.get("questions", [])
+    assert len(qs) == 644, f"Expected 644 sewing questions, got {len(qs)}"
+    assert [q["index"] for q in qs] == list(range(1, 645))
+    counts = {}
+    for q in qs:
+        counts[q["type"]] = counts.get(q["type"], 0) + 1
+        assert q.get("stem", "").strip()
+        assert q.get("correctAnswer", "").strip()
+        assert len(q.get("options", [])) >= 2
+    assert counts == {"单选题": 197, "多选题": 72, "判断题": 375}, counts
+    print(f"[OK] Sewing bundle validated: 644 total, types={counts}")
 
 
 def verify_reference_solutions_cpython(code_questions: list[dict]) -> None:
@@ -418,6 +482,7 @@ def main() -> None:
     check_static_assets_and_syntax()
     data = load_js_bundle_via_node()
     code_questions = verify_question_bank(data)
+    verify_sewing_bundle()
     verify_reference_solutions_cpython(code_questions)
     if "--browser" in sys.argv:
         verify_static_browser_e2e(code_questions)

@@ -56,7 +56,23 @@
 
     <!-- 6. 代码实验室 -->
     <section id="view-lab" class="view"></section>
+
+    <!-- 7. 缝纫工五级 5.14 题库子页面 -->
+    <section id="view-sewing" class="view"></section>
   </main>
+
+  <button id="sewing-fab" class="sewing-fab" type="button" title="缝纫工五级 5.14 题库" aria-label="打开缝纫工五级 5.14 题库">
+    <span class="sewing-fab-icon" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="6" cy="6" r="3"></circle>
+        <circle cx="6" cy="18" r="3"></circle>
+        <line x1="20" y1="4" x2="8.12" y2="15.88"></line>
+        <line x1="14.47" y1="14.48" x2="20" y2="20"></line>
+        <line x1="8.12" y1="8.12" x2="12" y2="12"></line>
+      </svg>
+    </span>
+    <span id="sewing-fab-badge" class="pill-count sewing-fab-badge hidden">0</span>
+  </button>
 
   <!-- 云同步与进度管理弹窗 -->
   <dialog id="backup-modal" class="modal">
@@ -138,6 +154,8 @@
   <script src="js/py_runner.js"></script>
   <script src="js/sync_config.js"></script>
   <script src="js/sync.js"></script>
+  <script src="data/sewing_questions.js"></script>
+  <script src="js/sewing.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -49,15 +49,133 @@
     return out;
   }
 
-  function createEmptySyncMeta() {
-    return {
+  function createEmptySyncMeta(includeExamMeta = true) {
+    const base = {
       schemaVersion: SYNC_SCHEMA_VERSION,
       resetAt: 0,
       answerTombstones: {},
       wrongMeta: {},
-      bookmarkMeta: {},
-      activeExamUpdatedAt: 0,
-      activeExamClearedAt: 0
+      bookmarkMeta: {}
+    };
+    if (includeExamMeta) {
+      base.activeExamUpdatedAt = 0;
+      base.activeExamClearedAt = 0;
+    }
+    return base;
+  }
+
+  function createDefaultSewingState() {
+    return {
+      answers: {},
+      wrongIds: [],
+      bookmarks: [],
+      examHistory: [],
+      syncMeta: createEmptySyncMeta(false)
+    };
+  }
+
+  function normalizeMetaFlagEntries(rawMetaMap, rawIds, resetAt, fallbackTsResolver) {
+    const outMeta = {};
+    if (isPlainObject(rawMetaMap)) {
+      for (const [qId, entry] of Object.entries(rawMetaMap)) {
+        if (!isPlainObject(entry)) continue;
+        const ts = Number(entry.updatedAt) || 1;
+        if (ts > resetAt) {
+          outMeta[qId] = { active: Boolean(entry.active), updatedAt: ts };
+        }
+      }
+    }
+    for (const qId of uniqueValidStrings(rawIds)) {
+      if (!isPlainObject(outMeta[qId])) {
+        const ts = fallbackTsResolver ? fallbackTsResolver(qId) : 1;
+        if (ts > resetAt) {
+          outMeta[qId] = { active: true, updatedAt: ts };
+        }
+      }
+    }
+    return {
+      metaMap: outMeta,
+      activeIds: Object.keys(outMeta).filter((qId) => outMeta[qId].active)
+    };
+  }
+
+  /**
+   * 标准化单个刷题域（主站 Python 或缝纫子页）的答题、错题、收藏与模考历史。
+   */
+  function normalizeDomainData(rawDomain, includeExamMeta = true) {
+    const src = isPlainObject(rawDomain) ? rawDomain : {};
+    const rawMeta = isPlainObject(src.syncMeta) ? src.syncMeta : {};
+    const meta = {
+      ...createEmptySyncMeta(includeExamMeta),
+      ...rawMeta,
+      schemaVersion: SYNC_SCHEMA_VERSION,
+      resetAt: Number(rawMeta.resetAt) || 0,
+      answerTombstones: isPlainObject(rawMeta.answerTombstones) ? { ...rawMeta.answerTombstones } : {},
+      wrongMeta: isPlainObject(rawMeta.wrongMeta) ? { ...rawMeta.wrongMeta } : {},
+      bookmarkMeta: isPlainObject(rawMeta.bookmarkMeta) ? { ...rawMeta.bookmarkMeta } : {}
+    };
+    if (includeExamMeta) {
+      meta.activeExamUpdatedAt = Number(rawMeta.activeExamUpdatedAt) || 0;
+      meta.activeExamClearedAt = Number(rawMeta.activeExamClearedAt) || 0;
+    }
+
+    const cleanAnswers = {};
+    if (isPlainObject(src.answers)) {
+      for (const [qId, rec] of Object.entries(src.answers)) {
+        if (!isPlainObject(rec)) continue;
+        const ts = Number(rec.updatedAt) || 1;
+        cleanAnswers[qId] = { ...rec, updatedAt: ts };
+      }
+    }
+    for (const [qId, ts] of Object.entries(meta.answerTombstones)) {
+      const numTs = Number(ts) || 0;
+      if (numTs <= 0 || numTs <= meta.resetAt) {
+        delete meta.answerTombstones[qId];
+      } else {
+        meta.answerTombstones[qId] = numTs;
+      }
+    }
+    for (const [qId, rec] of Object.entries(cleanAnswers)) {
+      const tombTs = meta.answerTombstones[qId] || 0;
+      if (rec.updatedAt <= meta.resetAt || tombTs >= rec.updatedAt) {
+        delete cleanAnswers[qId];
+      } else if (tombTs > 0 && rec.updatedAt > tombTs) {
+        delete meta.answerTombstones[qId];
+      }
+    }
+
+    const wrongNorm = normalizeMetaFlagEntries(
+      meta.wrongMeta,
+      src.wrongIds,
+      meta.resetAt,
+      (qId) => Number(cleanAnswers[qId]?.updatedAt) || 1
+    );
+    meta.wrongMeta = wrongNorm.metaMap;
+
+    const bookmarkNorm = normalizeMetaFlagEntries(meta.bookmarkMeta, src.bookmarks, meta.resetAt);
+    meta.bookmarkMeta = bookmarkNorm.metaMap;
+
+    const examList = Array.isArray(src.examHistory) ? src.examHistory : [];
+    const examById = new Map();
+    for (const item of examList) {
+      if (!isPlainObject(item) || !item.id) continue;
+      const ts = Number(item.updatedAt) || parseExamTimestamp(item.id) || 1;
+      if (ts <= meta.resetAt) continue;
+      const prev = examById.get(item.id);
+      if (!prev || ts >= prev.updatedAt) {
+        examById.set(item.id, { ...item, updatedAt: ts });
+      }
+    }
+    const cleanHistory = [...examById.values()]
+      .sort((a, b) => (parseExamTimestamp(b.id) || b.updatedAt) - (parseExamTimestamp(a.id) || a.updatedAt))
+      .slice(0, 30);
+
+    return {
+      answers: cleanAnswers,
+      wrongIds: wrongNorm.activeIds,
+      bookmarks: bookmarkNorm.activeIds,
+      examHistory: cleanHistory,
+      syncMeta: meta
     };
   }
 
@@ -81,98 +199,12 @@
       }
     };
 
-    const rawMeta = isPlainObject(src.syncMeta) ? src.syncMeta : {};
-    const meta = {
-      ...createEmptySyncMeta(),
-      ...rawMeta,
-      schemaVersion: SYNC_SCHEMA_VERSION,
-      resetAt: Number(rawMeta.resetAt) || 0,
-      answerTombstones: isPlainObject(rawMeta.answerTombstones) ? { ...rawMeta.answerTombstones } : {},
-      wrongMeta: isPlainObject(rawMeta.wrongMeta) ? { ...rawMeta.wrongMeta } : {},
-      bookmarkMeta: isPlainObject(rawMeta.bookmarkMeta) ? { ...rawMeta.bookmarkMeta } : {},
-      activeExamUpdatedAt: Number(rawMeta.activeExamUpdatedAt) || 0,
-      activeExamClearedAt: Number(rawMeta.activeExamClearedAt) || 0
-    };
-
-    // 规范化 answers 与 tombstones
-    const cleanAnswers = {};
-    if (isPlainObject(merged.answers)) {
-      for (const [qId, rec] of Object.entries(merged.answers)) {
-        if (!isPlainObject(rec)) continue;
-        const ts = Number(rec.updatedAt) || 1;
-        cleanAnswers[qId] = { ...rec, updatedAt: ts };
-      }
-    }
-    for (const [qId, ts] of Object.entries(meta.answerTombstones)) {
-      const numTs = Number(ts) || 0;
-      if (numTs <= 0 || numTs <= meta.resetAt) {
-        delete meta.answerTombstones[qId];
-      } else {
-        meta.answerTombstones[qId] = numTs;
-      }
-    }
-    for (const [qId, rec] of Object.entries(cleanAnswers)) {
-      const tombTs = meta.answerTombstones[qId] || 0;
-      if (rec.updatedAt <= meta.resetAt || tombTs >= rec.updatedAt) {
-        delete cleanAnswers[qId];
-      } else if (tombTs > 0 && rec.updatedAt > tombTs) {
-        delete meta.answerTombstones[qId];
-      }
-    }
-    merged.answers = cleanAnswers;
-
-    // 规范化 wrongMeta 并重算 wrongIds
-    const rawWrongIds = uniqueValidStrings(merged.wrongIds);
-    for (const qId of rawWrongIds) {
-      if (!isPlainObject(meta.wrongMeta[qId])) {
-        const ansTs = Number(cleanAnswers[qId]?.updatedAt) || 1;
-        meta.wrongMeta[qId] = { active: true, updatedAt: ansTs };
-      }
-    }
-    const cleanWrongMeta = {};
-    for (const [qId, entry] of Object.entries(meta.wrongMeta)) {
-      if (!isPlainObject(entry)) continue;
-      const ts = Number(entry.updatedAt) || 1;
-      if (ts > meta.resetAt) {
-        cleanWrongMeta[qId] = { active: Boolean(entry.active), updatedAt: ts };
-      }
-    }
-    meta.wrongMeta = cleanWrongMeta;
-    merged.wrongIds = Object.keys(cleanWrongMeta).filter((qId) => cleanWrongMeta[qId].active);
-
-    // 规范化 bookmarkMeta 并重算 bookmarks
-    const rawBookmarks = uniqueValidStrings(merged.bookmarks);
-    for (const qId of rawBookmarks) {
-      if (!isPlainObject(meta.bookmarkMeta[qId])) {
-        meta.bookmarkMeta[qId] = { active: true, updatedAt: 1 };
-      }
-    }
-    const cleanBookmarkMeta = {};
-    for (const [qId, entry] of Object.entries(meta.bookmarkMeta)) {
-      if (!isPlainObject(entry)) continue;
-      const ts = Number(entry.updatedAt) || 1;
-      if (ts > meta.resetAt) {
-        cleanBookmarkMeta[qId] = { active: Boolean(entry.active), updatedAt: ts };
-      }
-    }
-    meta.bookmarkMeta = cleanBookmarkMeta;
-    merged.bookmarks = Object.keys(cleanBookmarkMeta).filter((qId) => cleanBookmarkMeta[qId].active);
-
-    // 规范化 examHistory
-    const examList = Array.isArray(merged.examHistory) ? merged.examHistory : [];
-    const examById = new Map();
-    for (const item of examList) {
-      if (!isPlainObject(item) || !item.id) continue;
-      const ts = Number(item.updatedAt) || parseExamTimestamp(item.id) || 1;
-      if (ts <= meta.resetAt) continue;
-      const prev = examById.get(item.id);
-      if (!prev || ts >= prev.updatedAt) {
-        examById.set(item.id, { ...item, updatedAt: ts });
-      }
-    }
-    merged.examHistory = [...examById.values()]
-      .sort((a, b) => (parseExamTimestamp(b.id) || b.updatedAt) - (parseExamTimestamp(a.id) || a.updatedAt))
-      .slice(0, 30);
+    const rootNorm = normalizeDomainData(merged, true);
+    merged.answers = rootNorm.answers;
+    merged.wrongIds = rootNorm.wrongIds;
+    merged.bookmarks = rootNorm.bookmarks;
+    merged.examHistory = rootNorm.examHistory;
+    const meta = rootNorm.syncMeta;
 
     // 规范化 activeExam
     if (isPlainObject(merged.activeExam) && merged.activeExam.id) {
@@ -197,6 +229,22 @@
     merged.lab.updatedAt = labTs > meta.resetAt ? labTs : 0;
 
     merged.syncMeta = meta;
+    merged.sewing = normalizeDomainData(
+      isPlainObject(src.sewing) ? src.sewing : createDefaultSewingState(),
+      false
+    );
+    if (isPlainObject(base.sewingUi) || isPlainObject(src.sewingUi)) {
+      const baseUi = isPlainObject(base.sewingUi) ? base.sewingUi : {};
+      const srcUi = isPlainObject(src.sewingUi) ? src.sewingUi : {};
+      merged.sewingUi = {
+        ...baseUi,
+        ...srcUi,
+        filters: {
+          ...(isPlainObject(baseUi.filters) ? baseUi.filters : {}),
+          ...(isPlainObject(srcUi.filters) ? srcUi.filters : {})
+        }
+      };
+    }
     return merged;
   }
 
@@ -223,8 +271,81 @@
     return mergedMap;
   }
 
+  function mergeDomainData(localDomain, remoteDomain) {
+    const resetAt = Math.max(localDomain.syncMeta.resetAt || 0, remoteDomain.syncMeta.resetAt || 0);
+
+    const mergedAnswers = {};
+    const mergedTombstones = {};
+    const allAnswerIds = new Set([
+      ...Object.keys(localDomain.answers || {}),
+      ...Object.keys(remoteDomain.answers || {}),
+      ...Object.keys(localDomain.syncMeta.answerTombstones || {}),
+      ...Object.keys(remoteDomain.syncMeta.answerTombstones || {})
+    ]);
+
+    for (const qId of allAnswerIds) {
+      const lAns = localDomain.answers[qId];
+      const rAns = remoteDomain.answers[qId];
+      const lTs = lAns && lAns.updatedAt > resetAt ? lAns.updatedAt : 0;
+      const rTs = rAns && rAns.updatedAt > resetAt ? rAns.updatedAt : 0;
+      const bestTomb = Math.max(
+        localDomain.syncMeta.answerTombstones[qId] > resetAt ? localDomain.syncMeta.answerTombstones[qId] : 0,
+        remoteDomain.syncMeta.answerTombstones[qId] > resetAt ? remoteDomain.syncMeta.answerTombstones[qId] : 0
+      );
+
+      const bestAnsTs = Math.max(lTs, rTs);
+      if (bestTomb > bestAnsTs && bestTomb > resetAt) {
+        mergedTombstones[qId] = bestTomb;
+      } else if (bestAnsTs > resetAt) {
+        mergedAnswers[qId] = rTs > lTs ? deepClone(rAns) : deepClone(lAns);
+      }
+    }
+
+    const mergedWrongMeta = mergeMetaFlagMaps(localDomain.syncMeta.wrongMeta, remoteDomain.syncMeta.wrongMeta, resetAt);
+    const mergedWrongIds = Object.keys(mergedWrongMeta).filter((id) => mergedWrongMeta[id].active);
+
+    const mergedBookmarkMeta = mergeMetaFlagMaps(localDomain.syncMeta.bookmarkMeta, remoteDomain.syncMeta.bookmarkMeta, resetAt);
+    const mergedBookmarks = Object.keys(mergedBookmarkMeta).filter((id) => mergedBookmarkMeta[id].active);
+
+    const historyMap = new Map();
+    for (const h of [...(localDomain.examHistory || []), ...(remoteDomain.examHistory || [])]) {
+      if (!h || !h.id) continue;
+      const ts = Number(h.updatedAt) || parseExamTimestamp(h.id) || 1;
+      if (ts <= resetAt) continue;
+      const prev = historyMap.get(h.id);
+      if (!prev || ts > prev.updatedAt) {
+        historyMap.set(h.id, { ...deepClone(h), updatedAt: ts });
+      }
+    }
+    const mergedHistory = [...historyMap.values()]
+      .sort((a, b) => (parseExamTimestamp(b.id) || b.updatedAt) - (parseExamTimestamp(a.id) || a.updatedAt))
+      .slice(0, 30);
+
+    return {
+      resetAt,
+      answers: mergedAnswers,
+      wrongIds: mergedWrongIds,
+      bookmarks: mergedBookmarks,
+      examHistory: mergedHistory,
+      answerTombstones: mergedTombstones,
+      wrongMeta: mergedWrongMeta,
+      bookmarkMeta: mergedBookmarkMeta
+    };
+  }
+
   function stableJsonEqual(a, b) {
     return JSON.stringify(a) === JSON.stringify(b);
+  }
+
+  function buildSewingPayload(sewing) {
+    const src = isPlainObject(sewing) ? sewing : createDefaultSewingState();
+    return {
+      answers: src.answers || {},
+      wrongIds: src.wrongIds || [],
+      bookmarks: src.bookmarks || [],
+      examHistory: src.examHistory || [],
+      syncMeta: src.syncMeta || createEmptySyncMeta(false)
+    };
   }
 
   /**
@@ -246,7 +367,8 @@
         files: state.lab?.files || {},
         updatedAt: Number(state.lab?.updatedAt) || 0
       },
-      syncMeta: state.syncMeta || createEmptySyncMeta()
+      syncMeta: state.syncMeta || createEmptySyncMeta(),
+      sewing: buildSewingPayload(state.sewing)
     };
   }
 
@@ -258,57 +380,8 @@
     const local = normalizeState(localRaw, defaultState);
     const remote = normalizeState(remoteRaw, defaultState);
 
-    const resetAt = Math.max(local.syncMeta.resetAt || 0, remote.syncMeta.resetAt || 0);
-
-    // 1. 合并 answers 与 answerTombstones
-    const mergedAnswers = {};
-    const mergedTombstones = {};
-    const allAnswerIds = new Set([
-      ...Object.keys(local.answers),
-      ...Object.keys(remote.answers),
-      ...Object.keys(local.syncMeta.answerTombstones),
-      ...Object.keys(remote.syncMeta.answerTombstones)
-    ]);
-
-    for (const qId of allAnswerIds) {
-      const lAns = local.answers[qId];
-      const rAns = remote.answers[qId];
-      const lTs = lAns && lAns.updatedAt > resetAt ? lAns.updatedAt : 0;
-      const rTs = rAns && rAns.updatedAt > resetAt ? rAns.updatedAt : 0;
-      const lTomb = Math.max(
-        local.syncMeta.answerTombstones[qId] > resetAt ? local.syncMeta.answerTombstones[qId] : 0,
-        remote.syncMeta.answerTombstones[qId] > resetAt ? remote.syncMeta.answerTombstones[qId] : 0
-      );
-
-      const bestAnsTs = Math.max(lTs, rTs);
-      if (lTomb > bestAnsTs && lTomb > resetAt) {
-        mergedTombstones[qId] = lTomb;
-      } else if (bestAnsTs > resetAt) {
-        mergedAnswers[qId] = rTs > lTs ? deepClone(rAns) : deepClone(lAns);
-      }
-    }
-
-    // 2. 合并 wrongMeta & bookmarkMeta
-    const mergedWrongMeta = mergeMetaFlagMaps(local.syncMeta.wrongMeta, remote.syncMeta.wrongMeta, resetAt);
-    const mergedWrongIds = Object.keys(mergedWrongMeta).filter((id) => mergedWrongMeta[id].active);
-
-    const mergedBookmarkMeta = mergeMetaFlagMaps(local.syncMeta.bookmarkMeta, remote.syncMeta.bookmarkMeta, resetAt);
-    const mergedBookmarks = Object.keys(mergedBookmarkMeta).filter((id) => mergedBookmarkMeta[id].active);
-
-    // 3. 合并 examHistory
-    const historyMap = new Map();
-    for (const h of [...local.examHistory, ...remote.examHistory]) {
-      if (!h || !h.id) continue;
-      const ts = Number(h.updatedAt) || parseExamTimestamp(h.id) || 1;
-      if (ts <= resetAt) continue;
-      const prev = historyMap.get(h.id);
-      if (!prev || ts > prev.updatedAt) {
-        historyMap.set(h.id, { ...deepClone(h), updatedAt: ts });
-      }
-    }
-    const mergedHistory = [...historyMap.values()]
-      .sort((a, b) => (parseExamTimestamp(b.id) || b.updatedAt) - (parseExamTimestamp(a.id) || a.updatedAt))
-      .slice(0, 30);
+    const rootMerged = mergeDomainData(local, remote);
+    const resetAt = rootMerged.resetAt;
 
     // 4. 合并 activeExam
     const lExamTs = local.activeExam ? local.syncMeta.activeExamUpdatedAt : 0;
@@ -354,23 +427,40 @@
       updatedAt: Math.max(lLabTs, rLabTs)
     };
 
+    // 6. 合并缝纫工五级子题库进度
+    const sewingMerged = mergeDomainData(local.sewing, remote.sewing);
+    const mergedSewing = {
+      answers: sewingMerged.answers,
+      wrongIds: sewingMerged.wrongIds,
+      bookmarks: sewingMerged.bookmarks,
+      examHistory: sewingMerged.examHistory,
+      syncMeta: {
+        schemaVersion: SYNC_SCHEMA_VERSION,
+        resetAt: sewingMerged.resetAt,
+        answerTombstones: sewingMerged.answerTombstones,
+        wrongMeta: sewingMerged.wrongMeta,
+        bookmarkMeta: sewingMerged.bookmarkMeta
+      }
+    };
+
     const mergedState = {
       ...deepClone(local),
-      answers: mergedAnswers,
-      wrongIds: mergedWrongIds,
-      bookmarks: mergedBookmarks,
-      examHistory: mergedHistory,
+      answers: rootMerged.answers,
+      wrongIds: rootMerged.wrongIds,
+      bookmarks: rootMerged.bookmarks,
+      examHistory: rootMerged.examHistory,
       activeExam: mergedActiveExam,
       lab: mergedLab,
       syncMeta: {
         schemaVersion: SYNC_SCHEMA_VERSION,
         resetAt,
-        answerTombstones: mergedTombstones,
-        wrongMeta: mergedWrongMeta,
-        bookmarkMeta: mergedBookmarkMeta,
+        answerTombstones: rootMerged.answerTombstones,
+        wrongMeta: rootMerged.wrongMeta,
+        bookmarkMeta: rootMerged.bookmarkMeta,
         activeExamUpdatedAt: mergedActiveExamUpdatedAt,
         activeExamClearedAt: mergedActiveExamClearedAt
-      }
+      },
+      sewing: mergedSewing
     };
 
     const localPayload = buildRemotePayload(local);
@@ -987,6 +1077,7 @@
     mergeStates,
     buildRemotePayload,
     sanitizeStateForExport,
-    createEmptySyncMeta
+    createEmptySyncMeta,
+    createDefaultSewingState
   };
 })();

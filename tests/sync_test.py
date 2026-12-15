@@ -257,6 +257,83 @@ const DEFAULT_STATE = {
   assert(!("accessToken" in clean) && !("auth" in clean), "export strips auth fields");
 }
 
+// 3b. Test sewing subpage state sync merge, tombstones, independent reset, and legacy compatibility
+{
+  const sewDevA = EALSync.normalizeState({
+    answers: { "ch1_q1": { status: "correct", userAnswer: 0, updatedAt: 100 } },
+    sewing: {
+      answers: {
+        "1": { choice: "A", isCorrect: false, updatedAt: 100 },
+        "2": { choice: "B", isCorrect: true, updatedAt: 200 }
+      },
+      wrongIds: ["1"],
+      bookmarks: ["1", "2"],
+      examHistory: [{ id: "exam_500", total: 100, right: 85, score: 85, durationUsedSec: 600, updatedAt: 500 }],
+      syncMeta: {
+        schemaVersion: 2,
+        resetAt: 0,
+        answerTombstones: { "3": 260 },
+        wrongMeta: { "1": { active: true, updatedAt: 100 }, "4": { active: false, updatedAt: 300 } },
+        bookmarkMeta: { "1": { active: true, updatedAt: 100 }, "2": { active: false, updatedAt: 250 } }
+      }
+    }
+  }, DEFAULT_STATE);
+
+  // Remote legacy payload (missing `sewing` field entirely) should merge cleanly without wiping local sewing progress
+  const legacyRemote = {
+    answers: { "ch1_q2": { status: "correct", userAnswer: 1, updatedAt: 120 } },
+    syncMeta: EALSync.createEmptySyncMeta()
+  };
+  const legacyMerged = EALSync.mergeStates(sewDevA, legacyRemote, DEFAULT_STATE);
+  assert(legacyMerged.mergedState.sewing.answers["2"].choice === "B", "legacy Gist preserves local sewing answers");
+  assert(legacyMerged.remoteNeedsUpdate === true && legacyMerged.localChanged === true, "both Python and sewing merge together");
+
+  const sewDevB = EALSync.normalizeState({
+    sewing: {
+      answers: {
+        "1": { choice: "B", isCorrect: true, updatedAt: 220 },
+        "3": { choice: "A", isCorrect: true, updatedAt: 180 },
+        "5": { choice: "正确", isCorrect: true, updatedAt: 240 }
+      },
+      wrongIds: ["4", "5"],
+      bookmarks: ["2", "5"],
+      examHistory: [{ id: "exam_600", total: 50, right: 45, score: 90, durationUsedSec: 400, updatedAt: 600 }],
+      syncMeta: {
+        schemaVersion: 2,
+        resetAt: 0,
+        answerTombstones: {},
+        wrongMeta: { "4": { active: true, updatedAt: 150 }, "5": { active: true, updatedAt: 240 } },
+        bookmarkMeta: { "2": { active: true, updatedAt: 150 }, "5": { active: true, updatedAt: 240 } }
+      }
+    }
+  }, DEFAULT_STATE);
+
+  const sewRes = EALSync.mergeStates(sewDevA, sewDevB, DEFAULT_STATE);
+  const ms = sewRes.mergedState.sewing;
+  assert(ms.answers["1"].choice === "B" && ms.answers["1"].isCorrect === true, "newer sewing answer wins");
+  assert(!ms.answers["3"], "sewing tombstone at 260 removes older answer at 180");
+  assert(ms.answers["5"].choice === "正确", "remote sewing answer merged");
+  assert(!ms.wrongIds.includes("4"), "sewing wrongMeta removal at 300 > 150 wins");
+  assert(ms.wrongIds.includes("5"), "sewing wrongId 5 kept");
+  assert(!ms.bookmarks.includes("2") && ms.bookmarks.includes("1") && ms.bookmarks.includes("5"), "sewing bookmarks merged");
+  assert(ms.examHistory.length === 2 && ms.examHistory[0].id === "exam_600", "sewing examHistory merged");
+
+  // Resetting sewing does NOT wipe Python answers
+  const sewReset = EALSync.normalizeState({
+    ...sewRes.mergedState,
+    sewing: {
+      answers: {},
+      wrongIds: [],
+      bookmarks: [],
+      examHistory: [],
+      syncMeta: { schemaVersion: 2, resetAt: 1000, answerTombstones: {}, wrongMeta: {}, bookmarkMeta: {} }
+    }
+  }, DEFAULT_STATE);
+  const afterSewReset = EALSync.mergeStates(sewRes.mergedState, sewReset, DEFAULT_STATE);
+  assert(Object.keys(afterSewReset.mergedState.sewing.answers).length === 0, "sewing resetAt clears sewing answers");
+  assert(Boolean(afterSewReset.mergedState.answers["ch1_q1"]), "sewing reset preserves Python answers");
+}
+
 // 4. Test OAuth + Secret Gist Controller lifecycle & Cloudflare Worker handler
 async function runAsyncTests() {
   // 4a. Test Cloudflare Worker OAuth relay
